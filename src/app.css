@@ -1,0 +1,34 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #0f141e;
+  --surface: #171e2c;
+  --surface-hover: #1e2738;
+  --border: #273247;
+  --text: #eef2f8;
+  --muted: #93a3ba;
+  --accent: #38bdf8;
+  --accent-bg: #123146;
+  --danger-accent: #f59e0b;
+  --success: #34d399;
+  --error: #f87171;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 320px;
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
