@@ -1,9 +1,9 @@
 {
   "name": "tabcull",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
-  "description": "Lightweight Chrome extension to group tabs by topic and close duplicates.",
+  "description": "Lightweight Chrome extension to auto-close duplicates and group tabs by website.",
   "scripts": {
     "dev": "vite",
     "build": "node scripts/build.js",

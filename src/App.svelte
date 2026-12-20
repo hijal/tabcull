@@ -119,12 +119,15 @@
 
       if (result.groupedTabCount === 0) {
         status = {
-          text: 'No groupable tabs found (pinned and browser pages are skipped).',
+          text:
+            result.singletonCount > 0
+              ? 'No sites have 2+ open tabs to group.'
+              : 'No groupable tabs found (pinned and browser pages are skipped).',
           tone: 'info'
         };
       } else if (result.movedTabCount === 0) {
         status = {
-          text: 'All tabs are already organized into groups.',
+          text: 'All matching site tabs are already organized into groups.',
           tone: 'info'
         };
       } else {
@@ -133,7 +136,7 @@
             ? ` (${result.reusedGroupCount} reused)`
             : '';
         status = {
-          text: `Organized ${result.movedTabCount} ${result.movedTabCount === 1 ? 'tab' : 'tabs'} across ${result.groupCount} ${result.groupCount === 1 ? 'group' : 'groups'}${reusedNote}.`,
+          text: `Grouped ${result.movedTabCount} ${result.movedTabCount === 1 ? 'tab' : 'tabs'} across ${result.groupCount} ${result.groupCount === 1 ? 'site' : 'sites'}${reusedNote}.`,
           tone: 'success'
         };
       }
@@ -255,7 +258,7 @@
       <span class="btn-title">
         {activeAction === 'tidy' ? 'Tidying tabs…' : 'Tidy & Group Tabs'}
       </span>
-      <span class="btn-desc">Organize open tabs into colored topic groups</span>
+      <span class="btn-desc">Group sites with 2+ open tabs by domain</span>
     </button>
 
     <button

@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CATEGORIES, FALLBACK_CATEGORY, categorizeTab } from '../src/lib/categories.js';
+import {
+  CHROME_GROUP_COLORS,
+  getRootDomain,
+  getDomainColor,
+  getTabGroupInfo
+} from '../src/lib/grouping.js';
 import {
   normalizeUrlForDedup,
   findDuplicateTabs,
@@ -21,40 +26,43 @@ const VALID_CHROME_COLORS = new Set([
   'orange'
 ]);
 
-test('all configured categories use valid Chrome tabGroups colors', () => {
-  for (const category of [...CATEGORIES, FALLBACK_CATEGORY]) {
-    assert.ok(
-      VALID_CHROME_COLORS.has(category.color),
-      `Invalid color "${category.color}" on category "${category.title}"`
-    );
+test('all configured grouping colors are valid Chrome tabGroups colors', () => {
+  for (const color of CHROME_GROUP_COLORS) {
+    assert.ok(VALID_CHROME_COLORS.has(color), `Invalid Chrome color "${color}"`);
   }
 });
 
-test('categorizeTab classifies everyday URLs and falls back to Other', () => {
+test('getRootDomain extracts root domains cleanly across subdomains, ccTLDs, and local hosts', () => {
   const cases = [
-    ['https://mail.google.com/mail/u/0/#inbox', 'Email'],
-    ['https://calendar.google.com/calendar/u/0/r', 'Calendar & Tasks'],
-    ['https://calendar.notion.so/', 'Calendar & Tasks'],
-    ['https://docs.google.com/spreadsheets/d/123', 'Docs & Sheets'],
-    ['https://www.notion.so/my-workspace', 'Docs & Sheets'],
-    ['https://chatgpt.com/c/abc', 'AI Tools'],
-    ['https://claude.ai/new', 'AI Tools'],
-    ['https://github.com/sveltejs/svelte', 'Dev & Cloud'],
-    ['https://us-east-1.console.aws.amazon.com/ec2', 'Dev & Cloud'],
-    ['http://localhost:5173/', 'Dev & Cloud'],
-    ['https://x.com/home', 'Social'],
-    ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'Video & Media'],
-    ['https://www.amazon.com/dp/B000123', 'Shopping'],
-    ['https://dashboard.stripe.com/payments', 'Finance'],
-    ['https://www.theverge.com/tech', 'News & Reading'],
-    ['https://en.wikipedia.org/wiki/Svelte', 'Research & Learn'],
-    ['https://www.google.com/maps/place/Tokyo', 'Travel & Maps'],
-    ['https://example.org/random-page', 'Other']
+    ['https://mail.google.com/mail/u/0/#inbox', 'google.com'],
+    ['https://docs.google.com/spreadsheets/d/123', 'google.com'],
+    ['https://www.github.com/sveltejs/svelte', 'github.com'],
+    ['https://us-east-1.console.aws.amazon.com/ec2', 'amazon.com'],
+    ['https://shop.daraz.com.bd/products/123', 'daraz.com.bd'],
+    ['https://news.bbc.co.uk/world', 'bbc.co.uk'],
+    ['https://portal.du.ac.bd/login', 'du.ac.bd'],
+    ['https://en.wikipedia.org/wiki/Svelte', 'wikipedia.org'],
+    ['http://localhost:5173/dashboard', 'localhost'],
+    ['http://app.localhost:3000/', 'localhost'],
+    ['http://127.0.0.1:8080/api', '127.0.0.1'],
+    ['http://[::1]:4000/', '[::1]'],
+    ['file:///home/user/notes.pdf', 'local files']
   ];
 
-  for (const [url, expectedTitle] of cases) {
-    assert.equal(categorizeTab({ url, title: '' }).title, expectedTitle, url);
+  for (const [url, expected] of cases) {
+    assert.equal(getRootDomain(url), expected, url);
   }
+});
+
+test('getTabGroupInfo assigns a deterministic valid color per root domain', () => {
+  const first = getTabGroupInfo({ url: 'https://docs.google.com/document/d/1' });
+  const second = getTabGroupInfo({ url: 'https://mail.google.com/mail/u/0/' });
+
+  assert.equal(first.title, 'google.com');
+  assert.equal(second.title, 'google.com');
+  assert.equal(first.color, second.color);
+  assert.ok(VALID_CHROME_COLORS.has(first.color));
+  assert.equal(getDomainColor('github.com'), getDomainColor('github.com'));
 });
 
 test('normalizeUrlForDedup strips hash and trailing slash, preserves query, skips internal URLs', () => {
@@ -93,11 +101,10 @@ test('findDuplicateTabs keeps pinned or active or leftmost tab and skips interna
   ];
 
   const dupIds = findDuplicateTabs(tabs);
-  // Keeps id 2 (active) over id 1; keeps id 4 (pinned) over id 3; ignores chrome://settings
   assert.deepEqual(dupIds.sort((a, b) => a - b), [1, 3]);
 });
 
-test('tidyAndGroupTabs reuses existing groups by title and creates missing groups', async () => {
+test('tidyAndGroupTabs groups domains with 2+ tabs, leaves singletons ungrouped, and reuses groups', async () => {
   const groupCalls = [];
   const updateCalls = [];
   let nextGroupId = 200;
@@ -106,11 +113,13 @@ test('tidyAndGroupTabs reuses existing groups by title and creates missing group
     tabs: {
       async query() {
         return [
-          { id: 1, windowId: 10, url: 'https://github.com/a', pinned: false, groupId: 99 },
-          { id: 2, windowId: 10, url: 'https://vercel.com/b', pinned: false, groupId: -1 },
-          { id: 3, windowId: 10, url: 'https://claude.ai/chat', pinned: false, groupId: -1 },
-          { id: 4, windowId: 10, url: 'https://mail.google.com', pinned: true, groupId: -1 },
-          { id: 5, windowId: 10, url: 'chrome://extensions', pinned: false, groupId: -1 }
+          { id: 1, index: 0, windowId: 10, url: 'https://github.com/a', pinned: false, groupId: 99 },
+          { id: 2, index: 1, windowId: 10, url: 'https://github.com/b', pinned: false, groupId: -1 },
+          { id: 3, index: 2, windowId: 10, url: 'https://docs.google.com/1', pinned: false, groupId: -1 },
+          { id: 4, index: 3, windowId: 10, url: 'https://mail.google.com/2', pinned: false, groupId: -1 },
+          { id: 5, index: 4, windowId: 10, url: 'https://only-one-site.example/', pinned: false, groupId: -1 },
+          { id: 6, index: 5, windowId: 10, url: 'https://github.com/pinned', pinned: true, groupId: -1 },
+          { id: 7, index: 6, windowId: 10, url: 'chrome://extensions', pinned: false, groupId: -1 }
         ];
       },
       async group(opts) {
@@ -120,7 +129,7 @@ test('tidyAndGroupTabs reuses existing groups by title and creates missing group
     },
     tabGroups: {
       async query() {
-        return [{ id: 99, title: 'Dev & Cloud', color: 'green' }];
+        return [{ id: 99, title: 'github.com', color: 'green' }];
       },
       async update(groupId, props) {
         updateCalls.push({ groupId, ...props });
@@ -130,21 +139,51 @@ test('tidyAndGroupTabs reuses existing groups by title and creates missing group
 
   const result = await tidyAndGroupTabs(mockChrome);
 
-  assert.equal(result.groupedTabCount, 3);
-  assert.equal(result.movedTabCount, 2);
+  assert.equal(result.groupedTabCount, 4);
+  assert.equal(result.movedTabCount, 3);
   assert.equal(result.reusedGroupCount, 1);
   assert.equal(result.createdGroupCount, 1);
+  assert.equal(result.singletonCount, 1);
   assert.equal(result.skippedCount, 2);
 
-  // Tab 2 should be added to existing Dev & Cloud group (99), tab 1 already there
+  // github.com (index 0) reuses group 99 with tab 2; google.com (index 2) creates fresh group with tabs 3 & 4
   assert.deepEqual(groupCalls, [
-    { tabIds: [3] },
-    { groupId: 99, tabIds: [2] }
+    { groupId: 99, tabIds: [2] },
+    { tabIds: [3, 4] }
   ]);
-  // Only the newly created AI Tools group gets updated
   assert.deepEqual(updateCalls, [
-    { groupId: 200, title: 'AI Tools', color: 'purple' }
+    { groupId: 200, title: 'google.com', color: getDomainColor('google.com') }
   ]);
+});
+
+test('tidyAndGroupTabs leaves all tabs ungrouped when every site only has 1 tab', async () => {
+  const mockChrome = {
+    tabs: {
+      async query() {
+        return [
+          { id: 1, index: 0, windowId: 1, url: 'https://github.com/a', pinned: false, groupId: -1 },
+          { id: 2, index: 1, windowId: 1, url: 'https://youtube.com/watch?v=1', pinned: false, groupId: -1 },
+          { id: 3, index: 2, windowId: 1, url: 'https://daraz.com.bd/', pinned: false, groupId: -1 }
+        ];
+      },
+      async group() {
+        throw new Error('Should not group single-tab domains');
+      }
+    },
+    tabGroups: {
+      async query() {
+        return [];
+      },
+      async update() {
+        throw new Error('Should not update any group');
+      }
+    }
+  };
+
+  const result = await tidyAndGroupTabs(mockChrome);
+  assert.equal(result.groupedTabCount, 0);
+  assert.equal(result.movedTabCount, 0);
+  assert.equal(result.singletonCount, 3);
 });
 
 test('closeDuplicateTabs removes only duplicate tab IDs', async () => {
@@ -176,25 +215,13 @@ test('closeDuplicateTabs removes only duplicate tab IDs', async () => {
   assert.deepEqual(removed, [11]);
 });
 
-test('categorizeTab avoids keyword false positives on unlisted domains', () => {
-  const falsePositiveCases = [
-    { url: 'https://myblog.example/cors', title: 'Understanding CORS preflight requests' },
-    { url: 'https://meta.discourse.org/t/topic', title: 'Discourse community discussion' },
-    { url: 'https://janedoe.example/', title: 'Jane Doe — Portfolio' },
-    { url: 'https://git-tips.example/branch', title: 'How git checkout works' },
-    { url: 'https://ui-blog.example/date', title: 'Building a calendar component in Svelte' }
-  ];
-
-  for (const tab of falsePositiveCases) {
-    assert.equal(categorizeTab(tab).title, 'Other', tab.title);
-  }
-});
-
 test('tidyAndGroupTabs recreates a group if Chrome auto-deleted it mid-loop', async () => {
-  const activeGroups = new Map([[50, { id: 50, title: 'Other', color: 'grey' }]]);
+  const activeGroups = new Map([[50, { id: 50, title: 'example.com', color: 'blue' }]]);
   const tabGroupMap = new Map([
-    [1, 50], // Tab 1 is currently the ONLY tab in "Other", but its URL is now GitHub
-    [2, -1]  // Tab 2 is ungrouped and belongs in "Other"
+    [1, 50], // Tab 1 is currently the ONLY tab in "example.com", but navigated to github.com
+    [2, -1], // Tab 2 is also github.com
+    [3, -1], // Tab 3 is example.com
+    [4, -1]  // Tab 4 is example.com
   ]);
   let nextGroupId = 300;
   const updates = [];
@@ -203,8 +230,10 @@ test('tidyAndGroupTabs recreates a group if Chrome auto-deleted it mid-loop', as
     tabs: {
       async query() {
         return [
-          { id: 1, windowId: 1, url: 'https://github.com/org/repo', pinned: false, groupId: tabGroupMap.get(1) },
-          { id: 2, windowId: 1, url: 'https://unlisted.example/page', pinned: false, groupId: tabGroupMap.get(2) }
+          { id: 1, index: 0, windowId: 1, url: 'https://github.com/org/repo', pinned: false, groupId: tabGroupMap.get(1) },
+          { id: 2, index: 1, windowId: 1, url: 'https://github.com/org/issues', pinned: false, groupId: tabGroupMap.get(2) },
+          { id: 3, index: 2, windowId: 1, url: 'https://example.com/a', pinned: false, groupId: tabGroupMap.get(3) },
+          { id: 4, index: 3, windowId: 1, url: 'https://example.com/b', pinned: false, groupId: tabGroupMap.get(4) }
         ];
       },
       async group({ groupId, tabIds }) {
@@ -218,7 +247,6 @@ test('tidyAndGroupTabs recreates a group if Chrome auto-deleted it mid-loop', as
         for (const id of tabIds) {
           const prev = tabGroupMap.get(id);
           tabGroupMap.set(id, targetId);
-          // Simulate Chrome auto-deleting emptied groups
           if (prev && prev !== -1 && ![...tabGroupMap.values()].includes(prev)) {
             activeGroups.delete(prev);
           }
@@ -238,12 +266,12 @@ test('tidyAndGroupTabs recreates a group if Chrome auto-deleted it mid-loop', as
   };
 
   const result = await tidyAndGroupTabs(mockChrome);
-  assert.equal(result.groupedTabCount, 2);
-  assert.equal(result.movedTabCount, 2);
+  assert.equal(result.groupedTabCount, 4);
+  assert.equal(result.movedTabCount, 4);
   assert.equal(result.createdGroupCount, 2);
   assert.deepEqual(
     updates.map((u) => u.title),
-    ['Dev & Cloud', 'Other']
+    ['github.com', 'example.com']
   );
 });
 
@@ -252,7 +280,8 @@ test('tidyAndGroupTabs reports movedTabCount 0 when tabs are already organized',
     tabs: {
       async query() {
         return [
-          { id: 1, windowId: 1, url: 'https://github.com/a', pinned: false, groupId: 77 }
+          { id: 1, index: 0, windowId: 1, url: 'https://github.com/a', pinned: false, groupId: 77 },
+          { id: 2, index: 1, windowId: 1, url: 'https://github.com/b', pinned: false, groupId: 77 }
         ];
       },
       async group() {
@@ -261,7 +290,7 @@ test('tidyAndGroupTabs reports movedTabCount 0 when tabs are already organized',
     },
     tabGroups: {
       async query() {
-        return [{ id: 77, title: 'Dev & Cloud', color: 'green' }];
+        return [{ id: 77, title: 'github.com', color: 'green' }];
       },
       async update() {
         throw new Error('Should not call tabGroups.update when already grouped');
@@ -270,7 +299,7 @@ test('tidyAndGroupTabs reports movedTabCount 0 when tabs are already organized',
   };
 
   const result = await tidyAndGroupTabs(mockChrome);
-  assert.equal(result.groupedTabCount, 1);
+  assert.equal(result.groupedTabCount, 2);
   assert.equal(result.movedTabCount, 0);
   assert.equal(result.reusedGroupCount, 1);
 });

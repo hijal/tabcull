@@ -1,4 +1,4 @@
-import { CATEGORIES, FALLBACK_CATEGORY, categorizeTab } from './categories.js';
+import { getTabGroupInfo } from './grouping.js';
 
 const INTERNAL_PROTOCOLS = new Set([
   'chrome:',
@@ -128,10 +128,14 @@ export async function getWindowSummary(chromeApi = globalThis.chrome) {
 }
 
 /**
- * Group all eligible open tabs in the current window by topic.
- * Reuses existing groups with the same title in the current window.
+ * Group eligible open tabs in the current window by root domain.
+ * Only domains with at least `minTabsPerGroup` tabs (default 2) are grouped;
+ * single-tab domains stay ungrouped. Reuses existing groups with the same title.
  */
-export async function tidyAndGroupTabs(chromeApi = globalThis.chrome) {
+export async function tidyAndGroupTabs(
+  chromeApi = globalThis.chrome,
+  { minTabsPerGroup = 2 } = {}
+) {
   if (!isExtensionContext(chromeApi)) {
     throw new Error('Chrome tabs/tabGroups APIs are only available inside the extension.');
   }
@@ -151,19 +155,56 @@ export async function tidyAndGroupTabs(chromeApi = globalThis.chrome) {
       groupCount: 0,
       reusedGroupCount: 0,
       createdGroupCount: 0,
+      singletonCount: 0,
       skippedCount
     };
   }
 
-  // Bucket tabs by category id
+  // Bucket tabs by root domain, tracking first tab index for natural window ordering
   const buckets = new Map();
   for (const tab of groupableTabs) {
-    const category = categorizeTab(tab);
-    if (!buckets.has(category.id)) {
-      buckets.set(category.id, { category, tabs: [] });
+    const groupInfo = getTabGroupInfo(tab);
+    if (!groupInfo) continue;
+
+    if (!buckets.has(groupInfo.id)) {
+      buckets.set(groupInfo.id, {
+        groupInfo,
+        firstIndex: tab.index ?? Number.MAX_SAFE_INTEGER,
+        tabs: []
+      });
     }
-    buckets.get(category.id).tabs.push(tab);
+    const bucket = buckets.get(groupInfo.id);
+    bucket.tabs.push(tab);
+    if (typeof tab.index === 'number' && tab.index < bucket.firstIndex) {
+      bucket.firstIndex = tab.index;
+    }
   }
+
+  const eligibleBuckets = [];
+  let singletonCount = 0;
+
+  for (const bucket of buckets.values()) {
+    if (bucket.tabs.length >= minTabsPerGroup) {
+      eligibleBuckets.push(bucket);
+    } else {
+      singletonCount += bucket.tabs.length;
+    }
+  }
+
+  if (eligibleBuckets.length === 0) {
+    return {
+      groupedTabCount: 0,
+      movedTabCount: 0,
+      groupCount: 0,
+      reusedGroupCount: 0,
+      createdGroupCount: 0,
+      singletonCount,
+      skippedCount
+    };
+  }
+
+  // Keep groups in the natural left-to-right order of their earliest tab
+  eligibleBuckets.sort((a, b) => a.firstIndex - b.firstIndex);
 
   // Look up existing tab groups in the current window so we reuse matching titles
   const existingGroups =
@@ -179,37 +220,31 @@ export async function tidyAndGroupTabs(chromeApi = globalThis.chrome) {
     }
   }
 
-  // Process categories in a predictable order, with Other last
-  const orderedIds = [...CATEGORIES.map((c) => c.id), FALLBACK_CATEGORY.id];
   let createdGroupCount = 0;
   let reusedGroupCount = 0;
   let groupedTabCount = 0;
   let movedTabCount = 0;
 
-  async function createFreshGroup(bucketTabs, category, titleKey) {
+  async function createFreshGroup(bucketTabs, groupInfo, titleKey) {
     const groupId = await chromeApi.tabs.group({
       tabIds: bucketTabs.map((tab) => tab.id)
     });
     await chromeApi.tabGroups.update(groupId, {
-      title: category.title,
-      color: category.color
+      title: groupInfo.title,
+      color: groupInfo.color
     });
     existingByTitle.set(titleKey, {
       id: groupId,
-      title: category.title,
-      color: category.color
+      title: groupInfo.title,
+      color: groupInfo.color
     });
     createdGroupCount += 1;
     groupedTabCount += bucketTabs.length;
     movedTabCount += bucketTabs.length;
   }
 
-  for (const categoryId of orderedIds) {
-    const bucket = buckets.get(categoryId);
-    if (!bucket || bucket.tabs.length === 0) continue;
-
-    const { category, tabs: bucketTabs } = bucket;
-    const titleKey = category.title.trim().toLowerCase();
+  for (const { groupInfo, tabs: bucketTabs } of eligibleBuckets) {
+    const titleKey = groupInfo.title.trim().toLowerCase();
     const existingGroup = existingByTitle.get(titleKey);
 
     if (existingGroup) {
@@ -228,14 +263,14 @@ export async function tidyAndGroupTabs(chromeApi = globalThis.chrome) {
           movedTabCount += tabsToAdd.length;
         } catch {
           // Chrome auto-deletes a group if earlier moves emptied it; recreate cleanly.
-          await createFreshGroup(bucketTabs, category, titleKey);
+          await createFreshGroup(bucketTabs, groupInfo, titleKey);
         }
       } else {
         reusedGroupCount += 1;
         groupedTabCount += bucketTabs.length;
       }
     } else {
-      await createFreshGroup(bucketTabs, category, titleKey);
+      await createFreshGroup(bucketTabs, groupInfo, titleKey);
     }
   }
 
@@ -245,6 +280,7 @@ export async function tidyAndGroupTabs(chromeApi = globalThis.chrome) {
     groupCount: createdGroupCount + reusedGroupCount,
     reusedGroupCount,
     createdGroupCount,
+    singletonCount,
     skippedCount
   };
 }
