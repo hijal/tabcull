@@ -1,6 +1,4 @@
 node_modules/
-dist/
 chrome-v*/
 .DS_Store
 *.log
-

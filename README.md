@@ -1,40 +1,29 @@
 # TabCull
 
-Small Chrome extension for keeping browser tabs under control. It automatically closes duplicate tabs, groups tabs by website, and gives you a vertical panel to browse them.
+Chrome extension that automatically closes duplicate tabs. There are no buttons or settings: install it and it runs on its own.
 
-Built with Manifest V3 and Svelte 5.
+## How it works
 
-## What it does
+- When you open a tab whose URL is already open in the same window, TabCull closes the new tab. If the new tab was in front, it switches you to the existing one.
+- When it is installed and each time Chrome starts, it also closes duplicates that are already open.
+- URLs that differ only by a `#hash` or a trailing `/` count as the same page. A different `?query` (for example `?v=111` and `?v=222`) counts as a different page.
+- Pinned tabs and browser pages such as `chrome://` are never closed.
+- Tabs in different windows are not compared.
 
-- **Auto-group by website:** When you open 2 or more tabs on the same site (like `facebook.com/hijal`, `facebook.com/settings`, or multiple `github.com` profiles), TabCull groups them automatically under a clean site name (`Facebook`, `Github`, `Daraz`, etc.). Single-tab sites stay ungrouped.
-- **Tab counts in Chrome's tab strip:** Site groups are named with their tab count (`Github · 4`, `Facebook · 3`) and the count updates as tabs open, close or move.
-- **Vertical tab groups & hover preview:** Click the toolbar icon to open TabCull in Chrome's Side Panel, which stays open while you browse. Collapse any group to keep things tidy, hover over a collapsed group to peek at its tabs vertically by page title, and hover over any tab to reveal its full URL (truncated otherwise).
-- **Auto-close duplicates:** Runs in the background (enabled by default). When a duplicate URL opens in the same window, it closes the new tab and switches back to the existing one. Trailing slashes and `#hash` fragments are ignored, and pinned or `chrome://` tabs are left alone.
-- **Pause anytime:** Toggle auto-group or auto-dedup on/off from the Side Panel whenever you want.
-
-## Setup
-
-```bash
-npm install
-npm run build
-```
-
-Then load it in Chrome:
+## Install
 
 1. Go to `chrome://extensions`
 2. Turn on **Developer mode**
-3. Click **Load unpacked** and select the generated `chrome-vX.Y.Z/` folder
+3. Click **Load unpacked** and select the `extension/` folder
 
-Running `npm run build` bumps the patch version automatically (`chrome-v1.1.0`, `chrome-v1.1.1`, etc.) and keeps `public/manifest.json` and `package.json` in sync. To bump a minor or major version, update `public/manifest.json` before building.
+No build step is needed. After changing the code, click the reload icon on the TabCull card in `chrome://extensions`.
 
-Tip: Chrome's built-in vertical tabs (right-click the tab strip → **Show tabs vertically**) show TabCull's site groups as a vertical list too.
+## Tests
 
-## Commands
-
-- `npm run dev` - preview the UI locally
-- `npm run build` - build the next `chrome-vX.Y.Z/` folder
-- `npm test` - run unit tests
+```bash
+npm test
+```
 
 ## Permissions
 
-Only uses `tabs`, `tabGroups`, `storage`, and `sidePanel` (all local, no external requests).
+Only `tabs`. Nothing is sent anywhere.
