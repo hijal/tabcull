@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 
 import {
   AUTO_DEDUP_STORAGE_KEY,
+  AUTO_GROUP_STORAGE_KEY,
   AUTO_CLOSED_COUNT_KEY,
   deduplicateTab,
   deduplicateAllWindows,
+  processTabEvent,
   setAutoCloseEnabled,
+  setAutoGroupEnabled,
   getAutoDedupSettings
 } from '../src/lib/autoDedup.js';
 
@@ -178,7 +181,75 @@ test('deduplicateAllWindows cleans duplicates per window without touching cross-
   assert.equal(getStorage()[AUTO_CLOSED_COUNT_KEY], 1);
 
   await setAutoCloseEnabled(false, mockChrome);
+  await setAutoGroupEnabled(false, mockChrome);
   const settings = await getAutoDedupSettings(mockChrome);
   assert.equal(settings.autoCloseDuplicates, false);
+  assert.equal(settings.autoGroupTabs, false);
   assert.equal(settings.autoClosedCount, 1);
+});
+
+test('processTabEvent auto-groups 2+ tabs from the same site and respects autoGroupTabs=false', async () => {
+  const groups = new Map();
+  let nextGroupId = 100;
+  let tabs = [
+    { id: 1, windowId: 3, index: 0, url: 'https://www.facebook.com/hijal', active: false, pinned: false, groupId: -1 },
+    { id: 2, windowId: 3, index: 1, url: 'https://www.facebook.com/settings', active: true, pinned: false, groupId: -1 }
+  ];
+  const storageData = { [AUTO_GROUP_STORAGE_KEY]: true };
+
+  const mockChrome = {
+    storage: {
+      local: {
+        async get(defaults) {
+          return { ...defaults, ...storageData };
+        },
+        async set(patch) {
+          Object.assign(storageData, patch);
+        }
+      }
+    },
+    tabs: {
+      async query(filter = {}) {
+        return tabs
+          .filter((t) => filter.windowId === undefined || t.windowId === filter.windowId)
+          .map((t) => ({ ...t }));
+      },
+      async remove() {},
+      async group({ groupId, tabIds }) {
+        const targetId = groupId ?? nextGroupId++;
+        if (!groups.has(targetId)) {
+          groups.set(targetId, { id: targetId, title: '', color: 'grey' });
+        }
+        for (const id of tabIds) {
+          const tab = tabs.find((t) => t.id === id);
+          if (tab) tab.groupId = targetId;
+        }
+        return targetId;
+      }
+    },
+    tabGroups: {
+      async query() {
+        return [...groups.values()];
+      },
+      async update(groupId, props) {
+        groups.set(groupId, { ...groups.get(groupId), ...props });
+      }
+    }
+  };
+
+  const res = await processTabEvent(tabs[1], mockChrome);
+  assert.equal(res.closedCount, 0);
+  assert.equal(res.movedTabCount, 2);
+  assert.equal(groups.get(100).title, 'Facebook');
+
+  // When autoGroupTabs is paused, new pairs are not auto-grouped
+  storageData[AUTO_GROUP_STORAGE_KEY] = false;
+  tabs.push(
+    { id: 3, windowId: 3, index: 2, url: 'https://github.com/hijal', active: false, pinned: false, groupId: -1 },
+    { id: 4, windowId: 3, index: 3, url: 'https://github.com/test', active: true, pinned: false, groupId: -1 }
+  );
+
+  const pausedRes = await processTabEvent(tabs[3], mockChrome);
+  assert.equal(pausedRes.movedTabCount, 0);
+  assert.equal(groups.size, 1);
 });

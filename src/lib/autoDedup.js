@@ -1,15 +1,22 @@
-import { getTabUrl, normalizeUrlForDedup, findDuplicateTabs } from './tabs.js';
+import {
+  getTabUrl,
+  normalizeUrlForDedup,
+  findDuplicateTabs,
+  tidyAndGroupTabs
+} from './tabs.js';
 
 export const AUTO_DEDUP_STORAGE_KEY = 'autoCloseDuplicates';
+export const AUTO_GROUP_STORAGE_KEY = 'autoGroupTabs';
 export const AUTO_CLOSED_COUNT_KEY = 'autoClosedCount';
 
 export const DEFAULT_AUTO_DEDUP_SETTINGS = {
   autoCloseDuplicates: true,
+  autoGroupTabs: true,
   autoClosedCount: 0
 };
 
-// Serialize deduplication per window so rapid onCreated/onUpdated events
-// cannot race and accidentally close both copies of a duplicate tab.
+// Serialize deduplication and auto-grouping per window so rapid Chrome events
+// never race against each other.
 const windowQueues = new Map();
 
 function enqueueForWindow(windowId, task) {
@@ -33,6 +40,7 @@ export async function getAutoDedupSettings(chromeApi = globalThis.chrome) {
   try {
     const stored = await chromeApi.storage.local.get({
       [AUTO_DEDUP_STORAGE_KEY]: DEFAULT_AUTO_DEDUP_SETTINGS.autoCloseDuplicates,
+      [AUTO_GROUP_STORAGE_KEY]: DEFAULT_AUTO_DEDUP_SETTINGS.autoGroupTabs,
       [AUTO_CLOSED_COUNT_KEY]: DEFAULT_AUTO_DEDUP_SETTINGS.autoClosedCount
     });
 
@@ -41,6 +49,10 @@ export async function getAutoDedupSettings(chromeApi = globalThis.chrome) {
         typeof stored[AUTO_DEDUP_STORAGE_KEY] === 'boolean'
           ? stored[AUTO_DEDUP_STORAGE_KEY]
           : DEFAULT_AUTO_DEDUP_SETTINGS.autoCloseDuplicates,
+      autoGroupTabs:
+        typeof stored[AUTO_GROUP_STORAGE_KEY] === 'boolean'
+          ? stored[AUTO_GROUP_STORAGE_KEY]
+          : DEFAULT_AUTO_DEDUP_SETTINGS.autoGroupTabs,
       autoClosedCount:
         typeof stored[AUTO_CLOSED_COUNT_KEY] === 'number' &&
         stored[AUTO_CLOSED_COUNT_KEY] >= 0
@@ -60,6 +72,14 @@ export async function setAutoCloseEnabled(enabled, chromeApi = globalThis.chrome
   return value;
 }
 
+export async function setAutoGroupEnabled(enabled, chromeApi = globalThis.chrome) {
+  const value = Boolean(enabled);
+  if (chromeApi?.storage?.local?.set) {
+    await chromeApi.storage.local.set({ [AUTO_GROUP_STORAGE_KEY]: value });
+  }
+  return value;
+}
+
 export async function ensureDefaultAutoDedupSettings(chromeApi = globalThis.chrome) {
   if (!chromeApi?.storage?.local?.get || !chromeApi?.storage?.local?.set) {
     return { ...DEFAULT_AUTO_DEDUP_SETTINGS };
@@ -67,12 +87,16 @@ export async function ensureDefaultAutoDedupSettings(chromeApi = globalThis.chro
 
   const stored = await chromeApi.storage.local.get([
     AUTO_DEDUP_STORAGE_KEY,
+    AUTO_GROUP_STORAGE_KEY,
     AUTO_CLOSED_COUNT_KEY
   ]);
 
   const patch = {};
   if (typeof stored[AUTO_DEDUP_STORAGE_KEY] !== 'boolean') {
     patch[AUTO_DEDUP_STORAGE_KEY] = DEFAULT_AUTO_DEDUP_SETTINGS.autoCloseDuplicates;
+  }
+  if (typeof stored[AUTO_GROUP_STORAGE_KEY] !== 'boolean') {
+    patch[AUTO_GROUP_STORAGE_KEY] = DEFAULT_AUTO_DEDUP_SETTINGS.autoGroupTabs;
   }
   if (typeof stored[AUTO_CLOSED_COUNT_KEY] !== 'number') {
     patch[AUTO_CLOSED_COUNT_KEY] = DEFAULT_AUTO_DEDUP_SETTINGS.autoClosedCount;
@@ -109,7 +133,6 @@ async function safeRemoveTabs(tabIds, chromeApi) {
     await chromeApi.tabs.remove(tabIds);
     return tabIds.length;
   } catch {
-    // Fallback to removing one-by-one if one tab was already closed by the user.
     let removed = 0;
     for (const id of tabIds) {
       try {
@@ -126,12 +149,6 @@ async function safeRemoveTabs(tabIds, chromeApi) {
 /**
  * Automatically remove a duplicate tab when a tab is created, navigated,
  * attached, or replaced in a window.
- *
- * Behavior:
- * - Keeps the existing tab (pinned > active > leftmost) and closes the new duplicate.
- * - If the newly opened/navigated duplicate tab was active, switches focus to the
- *   existing tab so the user lands directly on it without losing scroll/form state.
- * - Never auto-closes pinned tabs or internal browser pages.
  */
 export async function deduplicateTab(tab, chromeApi = globalThis.chrome) {
   if (
@@ -143,7 +160,6 @@ export async function deduplicateTab(tab, chromeApi = globalThis.chrome) {
     return { closedCount: 0, focusedTabId: null };
   }
 
-  // Fast pre-check before queuing so internal/blank tabs skip immediately.
   const initialUrl = normalizeUrlForDedup(getTabUrl(tab));
   if (!initialUrl) {
     return { closedCount: 0, focusedTabId: null };
@@ -183,7 +199,6 @@ export async function deduplicateTab(tab, chromeApi = globalThis.chrome) {
     let focusedTabId = null;
 
     if (currentTab.pinned) {
-      // Never auto-close a pinned tab; close any non-pinned duplicates instead.
       idsToClose = matches.filter((item) => !item.pinned).map((item) => item.id);
     } else {
       const keeper = matches[0];
@@ -216,6 +231,47 @@ export async function deduplicateTab(tab, chromeApi = globalThis.chrome) {
 }
 
 /**
+ * Automatically group 2+ tabs from the same root domain in a window
+ * when `autoGroupTabs` is enabled.
+ */
+export async function autoGroupWindow(windowId, chromeApi = globalThis.chrome) {
+  if (
+    !chromeApi?.tabs?.query ||
+    !chromeApi?.tabGroups?.query ||
+    typeof windowId !== 'number'
+  ) {
+    return { movedTabCount: 0, groupCount: 0 };
+  }
+
+  return enqueueForWindow(windowId, async () => {
+    const { autoGroupTabs } = await getAutoDedupSettings(chromeApi);
+    if (!autoGroupTabs) {
+      return { movedTabCount: 0, groupCount: 0 };
+    }
+
+    return tidyAndGroupTabs(chromeApi, { windowId });
+  });
+}
+
+/**
+ * Handle a single tab event end-to-end: deduplicate first, then auto-group
+ * if the tab is still open.
+ */
+export async function processTabEvent(tab, chromeApi = globalThis.chrome) {
+  if (typeof tab?.windowId !== 'number') {
+    return { closedCount: 0, movedTabCount: 0 };
+  }
+
+  const dedup = await deduplicateTab(tab, chromeApi);
+  if (dedup.closedCount > 0) {
+    return { closedCount: dedup.closedCount, movedTabCount: 0 };
+  }
+
+  const grouped = await autoGroupWindow(tab.windowId, chromeApi);
+  return { closedCount: 0, movedTabCount: grouped.movedTabCount || 0 };
+}
+
+/**
  * Sweep all open windows and remove any existing duplicate tabs per window.
  */
 export async function deduplicateAllWindows(
@@ -234,19 +290,16 @@ export async function deduplicateAllWindows(
   }
 
   const allTabs = await chromeApi.tabs.query({});
-  const byWindow = new Map();
-
+  const windowIds = new Set();
   for (const tab of allTabs) {
-    if (typeof tab?.windowId !== 'number') continue;
-    if (!byWindow.has(tab.windowId)) {
-      byWindow.set(tab.windowId, []);
+    if (typeof tab?.windowId === 'number') {
+      windowIds.add(tab.windowId);
     }
-    byWindow.get(tab.windowId).push(tab);
   }
 
   let totalClosed = 0;
 
-  for (const [windowId] of byWindow) {
+  for (const windowId of windowIds) {
     const closedInWindow = await enqueueForWindow(windowId, async () => {
       if (respectSetting) {
         const { autoCloseDuplicates } = await getAutoDedupSettings(chromeApi);
@@ -268,4 +321,49 @@ export async function deduplicateAllWindows(
   }
 
   return { closedCount: totalClosed };
+}
+
+/**
+ * Sweep all open windows and auto-group sites with 2+ tabs.
+ */
+export async function autoGroupAllWindows(
+  chromeApi = globalThis.chrome,
+  { respectSetting = true } = {}
+) {
+  if (!chromeApi?.tabs?.query || !chromeApi?.tabGroups?.query) {
+    return { movedTabCount: 0, groupCount: 0 };
+  }
+
+  if (respectSetting) {
+    const { autoGroupTabs } = await getAutoDedupSettings(chromeApi);
+    if (!autoGroupTabs) {
+      return { movedTabCount: 0, groupCount: 0 };
+    }
+  }
+
+  const allTabs = await chromeApi.tabs.query({});
+  const windowIds = new Set();
+  for (const tab of allTabs) {
+    if (typeof tab?.windowId === 'number') {
+      windowIds.add(tab.windowId);
+    }
+  }
+
+  let movedTabCount = 0;
+  let groupCount = 0;
+
+  for (const windowId of windowIds) {
+    const res = await enqueueForWindow(windowId, async () => {
+      if (respectSetting) {
+        const { autoGroupTabs } = await getAutoDedupSettings(chromeApi);
+        if (!autoGroupTabs) return { movedTabCount: 0, groupCount: 0 };
+      }
+      return tidyAndGroupTabs(chromeApi, { windowId });
+    });
+
+    movedTabCount += res.movedTabCount || 0;
+    groupCount += res.groupCount || 0;
+  }
+
+  return { movedTabCount, groupCount };
 }

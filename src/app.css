@@ -9,6 +9,7 @@
   --bg: #0f141e;
   --surface: #171e2c;
   --surface-hover: #1e2738;
+  --surface-active: #162a3d;
   --border: #273247;
   --text: #eef2f8;
   --muted: #93a3ba;
@@ -23,7 +24,8 @@ html,
 body {
   margin: 0;
   padding: 0;
-  width: 320px;
+  width: 360px;
+  max-height: 580px;
   background: var(--bg);
   color: var(--text);
   font-family:
@@ -31,4 +33,16 @@ body {
   font-size: 13px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+}
+
+body[data-view='sidepanel'],
+html:has(body[data-view='sidepanel']) {
+  width: 100%;
+  height: 100vh;
+  max-height: none;
+  overflow: hidden;
+}
+
+body[data-view='sidepanel'] #app {
+  height: 100%;
 }

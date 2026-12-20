@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import {
   CHROME_GROUP_COLORS,
   getRootDomain,
+  formatSiteName,
   getDomainColor,
   getTabGroupInfo
 } from '../src/lib/grouping.js';
 import {
   normalizeUrlForDedup,
   findDuplicateTabs,
+  getWindowTabView,
   tidyAndGroupTabs,
   closeDuplicateTabs
 } from '../src/lib/tabs.js';
@@ -34,6 +36,8 @@ test('all configured grouping colors are valid Chrome tabGroups colors', () => {
 
 test('getRootDomain extracts root domains cleanly across subdomains, ccTLDs, and local hosts', () => {
   const cases = [
+    ['https://facebook.com/hijal', 'facebook.com'],
+    ['https://www.facebook.com/settings/information', 'facebook.com'],
     ['https://mail.google.com/mail/u/0/#inbox', 'google.com'],
     ['https://docs.google.com/spreadsheets/d/123', 'google.com'],
     ['https://www.github.com/sveltejs/svelte', 'github.com'],
@@ -54,12 +58,23 @@ test('getRootDomain extracts root domains cleanly across subdomains, ccTLDs, and
   }
 });
 
-test('getTabGroupInfo assigns a deterministic valid color per root domain', () => {
-  const first = getTabGroupInfo({ url: 'https://docs.google.com/document/d/1' });
-  const second = getTabGroupInfo({ url: 'https://mail.google.com/mail/u/0/' });
+test('formatSiteName turns root domains into readable group names', () => {
+  assert.equal(formatSiteName('facebook.com'), 'Facebook');
+  assert.equal(formatSiteName('github.com'), 'Github');
+  assert.equal(formatSiteName('daraz.com.bd'), 'Daraz');
+  assert.equal(formatSiteName('my-app.dev'), 'My App');
+  assert.equal(formatSiteName('localhost'), 'Localhost');
+  assert.equal(formatSiteName('127.0.0.1'), '127.0.0.1');
+  assert.equal(formatSiteName('local files'), 'Local Files');
+});
 
-  assert.equal(first.title, 'google.com');
-  assert.equal(second.title, 'google.com');
+test('getTabGroupInfo assigns clean site title and deterministic valid color', () => {
+  const first = getTabGroupInfo({ url: 'https://www.facebook.com/hijal' });
+  const second = getTabGroupInfo({ url: 'https://www.facebook.com/settings/information' });
+
+  assert.equal(first.domain, 'facebook.com');
+  assert.equal(first.title, 'Facebook');
+  assert.equal(second.title, 'Facebook');
   assert.equal(first.color, second.color);
   assert.ok(VALID_CHROME_COLORS.has(first.color));
   assert.equal(getDomainColor('github.com'), getDomainColor('github.com'));
@@ -104,7 +119,65 @@ test('findDuplicateTabs keeps pinned or active or leftmost tab and skips interna
   assert.deepEqual(dupIds.sort((a, b) => a - b), [1, 3]);
 });
 
-test('tidyAndGroupTabs groups domains with 2+ tabs, leaves singletons ungrouped, and reuses groups', async () => {
+test('getWindowTabView builds grouped and ungrouped vertical tab lists with titles and URLs', async () => {
+  const mockChrome = {
+    tabs: {
+      async query() {
+        return [
+          {
+            id: 1,
+            index: 0,
+            windowId: 5,
+            title: 'Hijal | Facebook',
+            url: 'https://www.facebook.com/hijal',
+            active: true,
+            pinned: false,
+            groupId: 10
+          },
+          {
+            id: 2,
+            index: 1,
+            windowId: 5,
+            title: 'Settings',
+            url: 'https://www.facebook.com/settings/information',
+            active: false,
+            pinned: false,
+            groupId: 10
+          },
+          {
+            id: 3,
+            index: 2,
+            windowId: 5,
+            title: 'Daraz Online Shopping',
+            url: 'https://www.daraz.com.bd/',
+            active: false,
+            pinned: false,
+            groupId: -1
+          }
+        ];
+      }
+    },
+    tabGroups: {
+      async query() {
+        return [{ id: 10, title: 'Facebook', color: 'blue', collapsed: true }];
+      }
+    }
+  };
+
+  const view = await getWindowTabView(mockChrome);
+  assert.equal(view.totalTabs, 3);
+  assert.equal(view.groupCount, 1);
+  assert.equal(view.groups[0].title, 'Facebook');
+  assert.equal(view.groups[0].collapsed, true);
+  assert.equal(view.groups[0].tabs.length, 2);
+  assert.equal(view.groups[0].tabs[0].title, 'Hijal | Facebook');
+  assert.equal(view.groups[0].tabs[1].displayUrl, 'facebook.com/settings/information');
+  assert.equal(view.groups[0].tabs[1].url, 'https://www.facebook.com/settings/information');
+  assert.equal(view.ungroupedTabs.length, 1);
+  assert.equal(view.ungroupedTabs[0].title, 'Daraz Online Shopping');
+});
+
+test('tidyAndGroupTabs groups domains with 2+ tabs as site names, skips singletons, and reuses groups', async () => {
   const groupCalls = [];
   const updateCalls = [];
   let nextGroupId = 200;
@@ -113,10 +186,10 @@ test('tidyAndGroupTabs groups domains with 2+ tabs, leaves singletons ungrouped,
     tabs: {
       async query() {
         return [
-          { id: 1, index: 0, windowId: 10, url: 'https://github.com/a', pinned: false, groupId: 99 },
-          { id: 2, index: 1, windowId: 10, url: 'https://github.com/b', pinned: false, groupId: -1 },
-          { id: 3, index: 2, windowId: 10, url: 'https://docs.google.com/1', pinned: false, groupId: -1 },
-          { id: 4, index: 3, windowId: 10, url: 'https://mail.google.com/2', pinned: false, groupId: -1 },
+          { id: 1, index: 0, windowId: 10, url: 'https://github.com/hijal', pinned: false, groupId: 99 },
+          { id: 2, index: 1, windowId: 10, url: 'https://github.com/test', pinned: false, groupId: -1 },
+          { id: 3, index: 2, windowId: 10, url: 'https://www.facebook.com/hijal', pinned: false, groupId: -1 },
+          { id: 4, index: 3, windowId: 10, url: 'https://www.facebook.com/settings', pinned: false, groupId: -1 },
           { id: 5, index: 4, windowId: 10, url: 'https://only-one-site.example/', pinned: false, groupId: -1 },
           { id: 6, index: 5, windowId: 10, url: 'https://github.com/pinned', pinned: true, groupId: -1 },
           { id: 7, index: 6, windowId: 10, url: 'chrome://extensions', pinned: false, groupId: -1 }
@@ -129,7 +202,7 @@ test('tidyAndGroupTabs groups domains with 2+ tabs, leaves singletons ungrouped,
     },
     tabGroups: {
       async query() {
-        return [{ id: 99, title: 'github.com', color: 'green' }];
+        return [{ id: 99, title: 'Github', color: 'green' }];
       },
       async update(groupId, props) {
         updateCalls.push({ groupId, ...props });
@@ -146,13 +219,12 @@ test('tidyAndGroupTabs groups domains with 2+ tabs, leaves singletons ungrouped,
   assert.equal(result.singletonCount, 1);
   assert.equal(result.skippedCount, 2);
 
-  // github.com (index 0) reuses group 99 with tab 2; google.com (index 2) creates fresh group with tabs 3 & 4
   assert.deepEqual(groupCalls, [
     { groupId: 99, tabIds: [2] },
     { tabIds: [3, 4] }
   ]);
   assert.deepEqual(updateCalls, [
-    { groupId: 200, title: 'google.com', color: getDomainColor('google.com') }
+    { groupId: 200, title: 'Facebook', color: getDomainColor('facebook.com') }
   ]);
 });
 
@@ -216,12 +288,12 @@ test('closeDuplicateTabs removes only duplicate tab IDs', async () => {
 });
 
 test('tidyAndGroupTabs recreates a group if Chrome auto-deleted it mid-loop', async () => {
-  const activeGroups = new Map([[50, { id: 50, title: 'example.com', color: 'blue' }]]);
+  const activeGroups = new Map([[50, { id: 50, title: 'Example', color: 'blue' }]]);
   const tabGroupMap = new Map([
-    [1, 50], // Tab 1 is currently the ONLY tab in "example.com", but navigated to github.com
-    [2, -1], // Tab 2 is also github.com
-    [3, -1], // Tab 3 is example.com
-    [4, -1]  // Tab 4 is example.com
+    [1, 50],
+    [2, -1],
+    [3, -1],
+    [4, -1]
   ]);
   let nextGroupId = 300;
   const updates = [];
@@ -271,7 +343,7 @@ test('tidyAndGroupTabs recreates a group if Chrome auto-deleted it mid-loop', as
   assert.equal(result.createdGroupCount, 2);
   assert.deepEqual(
     updates.map((u) => u.title),
-    ['github.com', 'example.com']
+    ['Github', 'Example']
   );
 });
 
@@ -290,7 +362,7 @@ test('tidyAndGroupTabs reports movedTabCount 0 when tabs are already organized',
     },
     tabGroups: {
       async query() {
-        return [{ id: 77, title: 'github.com', color: 'green' }];
+        return [{ id: 77, title: 'Github', color: 'green' }];
       },
       async update() {
         throw new Error('Should not call tabGroups.update when already grouped');

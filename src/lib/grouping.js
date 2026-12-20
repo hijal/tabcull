@@ -1,7 +1,7 @@
 /**
  * Dynamic URL-based grouping for TabCull.
- * Derives a clean root domain and consistent Chrome tab group color
- * directly from each tab's URL without any hardcoded site list.
+ * Derives a clean root domain, readable site name (e.g. Facebook, Github, Daraz),
+ * and consistent Chrome tab group color directly from each tab's URL.
  */
 
 export const CHROME_GROUP_COLORS = [
@@ -14,6 +14,18 @@ export const CHROME_GROUP_COLORS = [
   'purple',
   'red'
 ];
+
+export const CHROME_COLOR_HEX = {
+  grey: '#94a3b8',
+  blue: '#60a5fa',
+  red: '#f87171',
+  yellow: '#facc15',
+  green: '#34d399',
+  pink: '#f472b6',
+  purple: '#a78bfa',
+  cyan: '#22d3ee',
+  orange: '#fb923c'
+};
 
 // Common second-level labels under 2-letter country TLDs (e.g. .com.bd, .co.uk, .ac.bd)
 const SECOND_LEVEL_TLDS = new Set([
@@ -86,6 +98,24 @@ export function getRootDomain(rawUrl) {
 }
 
 /**
+ * Turn a root domain into a clean short group label:
+ * facebook.com -> Facebook, github.com -> Github, daraz.com.bd -> Daraz,
+ * my-app.dev -> My App, 127.0.0.1 -> 127.0.0.1
+ */
+export function formatSiteName(rootDomain) {
+  if (!rootDomain || typeof rootDomain !== 'string') return '';
+  if (rootDomain === 'local files') return 'Local Files';
+  if (isIpAddress(rootDomain)) return rootDomain;
+
+  const primary = rootDomain.split('.')[0] || rootDomain;
+  return primary
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+/**
  * Deterministically map a domain string to one of Chrome's tab group colors.
  */
 export function getDomainColor(domain) {
@@ -98,6 +128,10 @@ export function getDomainColor(domain) {
   return CHROME_GROUP_COLORS[index];
 }
 
+export function getGroupColorHex(color) {
+  return CHROME_COLOR_HEX[color] || CHROME_COLOR_HEX.grey;
+}
+
 /**
  * Derive group metadata (id, title, color) directly from a Chrome tab's URL.
  */
@@ -108,7 +142,8 @@ export function getTabGroupInfo(tab) {
 
   return {
     id: domain,
-    title: domain,
+    domain,
+    title: formatSiteName(domain),
     color: getDomainColor(domain)
   };
 }

@@ -27,6 +27,11 @@ export function isInternalUrl(rawUrl) {
   }
 }
 
+export function formatDisplayUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  return rawUrl.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+}
+
 /**
  * Normalize a URL for duplicate comparison:
  * - Skips browser/extension internal pages (returns null)
@@ -48,7 +53,7 @@ export function normalizeUrlForDedup(rawUrl) {
 }
 
 /**
- * Find duplicate tabs in a list of tabs from the current window.
+ * Find duplicate tabs in a list of tabs from a window.
  * Keeps the highest-priority tab per normalized URL: pinned > active > leftmost.
  * Never marks pinned tabs for closing.
  */
@@ -98,6 +103,7 @@ export async function getWindowSummary(chromeApi = globalThis.chrome) {
   if (!isExtensionContext(chromeApi)) {
     return {
       isExtension: false,
+      windowId: null,
       totalTabs: 0,
       groupableTabs: 0,
       groupCount: 0,
@@ -106,7 +112,7 @@ export async function getWindowSummary(chromeApi = globalThis.chrome) {
   }
 
   const tabs = await chromeApi.tabs.query({ currentWindow: true });
-  const windowId = tabs[0]?.windowId;
+  const windowId = tabs[0]?.windowId ?? null;
   const groups =
     typeof windowId === 'number'
       ? await chromeApi.tabGroups.query({ windowId })
@@ -120,6 +126,7 @@ export async function getWindowSummary(chromeApi = globalThis.chrome) {
 
   return {
     isExtension: true,
+    windowId,
     totalTabs: tabs.length,
     groupableTabs,
     groupCount: groups.length,
@@ -127,21 +134,112 @@ export async function getWindowSummary(chromeApi = globalThis.chrome) {
   };
 }
 
+function serializeTab(tab) {
+  const url = getTabUrl(tab);
+  const groupInfo = getTabGroupInfo(tab);
+  return {
+    id: tab.id,
+    index: tab.index ?? 0,
+    title: (tab.title || '').trim() || groupInfo?.title || formatDisplayUrl(url) || 'Untitled tab',
+    url,
+    displayUrl: formatDisplayUrl(url),
+    favIconUrl: tab.favIconUrl || '',
+    active: Boolean(tab.active),
+    pinned: Boolean(tab.pinned),
+    groupId: typeof tab.groupId === 'number' ? tab.groupId : -1
+  };
+}
+
 /**
- * Group eligible open tabs in the current window by root domain.
+ * Build a live vertical view of all tab groups and ungrouped tabs
+ * in the current window for the popup and Chrome Side Panel.
+ */
+export async function getWindowTabView(chromeApi = globalThis.chrome) {
+  if (!isExtensionContext(chromeApi)) {
+    return {
+      isExtension: false,
+      windowId: null,
+      totalTabs: 0,
+      groupCount: 0,
+      duplicateCount: 0,
+      groups: [],
+      ungroupedTabs: []
+    };
+  }
+
+  const tabs = await chromeApi.tabs.query({ currentWindow: true });
+  const windowId = tabs[0]?.windowId ?? null;
+  const rawGroups =
+    typeof windowId === 'number'
+      ? await chromeApi.tabGroups.query({ windowId })
+      : [];
+
+  const duplicateIds = findDuplicateTabs(tabs);
+  const sortedTabs = [...tabs].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+
+  const tabsByGroup = new Map();
+  const ungroupedTabs = [];
+
+  for (const tab of sortedTabs) {
+    if (typeof tab.id !== 'number') continue;
+    const item = serializeTab(tab);
+    if (item.groupId !== -1) {
+      if (!tabsByGroup.has(item.groupId)) {
+        tabsByGroup.set(item.groupId, []);
+      }
+      tabsByGroup.get(item.groupId).push(item);
+    } else {
+      ungroupedTabs.push(item);
+    }
+  }
+
+  const groups = rawGroups
+    .map((group) => {
+      const groupTabs = tabsByGroup.get(group.id) || [];
+      return {
+        id: group.id,
+        title: (group.title || '').trim() || 'Untitled',
+        color: group.color || 'grey',
+        collapsed: Boolean(group.collapsed),
+        firstIndex: groupTabs[0]?.index ?? Number.MAX_SAFE_INTEGER,
+        tabs: groupTabs
+      };
+    })
+    .filter((group) => group.tabs.length > 0)
+    .sort((a, b) => a.firstIndex - b.firstIndex);
+
+  return {
+    isExtension: true,
+    windowId,
+    totalTabs: tabs.length,
+    groupCount: groups.length,
+    duplicateCount: duplicateIds.length,
+    groups,
+    ungroupedTabs
+  };
+}
+
+/**
+ * Group eligible open tabs in a window by root domain (e.g. Facebook, Github).
  * Only domains with at least `minTabsPerGroup` tabs (default 2) are grouped;
  * single-tab domains stay ungrouped. Reuses existing groups with the same title.
  */
 export async function tidyAndGroupTabs(
   chromeApi = globalThis.chrome,
-  { minTabsPerGroup = 2 } = {}
+  { minTabsPerGroup = 2, windowId: explicitWindowId } = {}
 ) {
   if (!isExtensionContext(chromeApi)) {
     throw new Error('Chrome tabs/tabGroups APIs are only available inside the extension.');
   }
 
-  const tabs = await chromeApi.tabs.query({ currentWindow: true });
-  const windowId = tabs[0]?.windowId;
+  const queryFilter =
+    typeof explicitWindowId === 'number'
+      ? { windowId: explicitWindowId }
+      : { currentWindow: true };
+
+  const tabs = await chromeApi.tabs.query(queryFilter);
+  const windowId =
+    typeof explicitWindowId === 'number' ? explicitWindowId : tabs[0]?.windowId;
 
   const groupableTabs = tabs.filter(
     (tab) => typeof tab.id === 'number' && !tab.pinned && !isInternalUrl(getTabUrl(tab))
@@ -160,7 +258,7 @@ export async function tidyAndGroupTabs(
     };
   }
 
-  // Bucket tabs by root domain, tracking first tab index for natural window ordering
+  // Bucket tabs by root domain, tracking earliest tab index for natural window ordering
   const buckets = new Map();
   for (const tab of groupableTabs) {
     const groupInfo = getTabGroupInfo(tab);
@@ -203,10 +301,8 @@ export async function tidyAndGroupTabs(
     };
   }
 
-  // Keep groups in the natural left-to-right order of their earliest tab
   eligibleBuckets.sort((a, b) => a.firstIndex - b.firstIndex);
 
-  // Look up existing tab groups in the current window so we reuse matching titles
   const existingGroups =
     typeof windowId === 'number'
       ? await chromeApi.tabGroups.query({ windowId })
@@ -304,4 +400,38 @@ export async function closeDuplicateTabs(chromeApi = globalThis.chrome) {
     closedCount: duplicateIds.length,
     remainingCount: tabs.length - duplicateIds.length
   };
+}
+
+export async function toggleGroupCollapsed(
+  groupId,
+  collapsed,
+  chromeApi = globalThis.chrome
+) {
+  if (!chromeApi?.tabGroups?.update || typeof groupId !== 'number') return;
+  await chromeApi.tabGroups.update(groupId, { collapsed: Boolean(collapsed) });
+}
+
+export async function collapseAllGroups(collapsed, chromeApi = globalThis.chrome) {
+  if (!isExtensionContext(chromeApi)) return 0;
+  const tabs = await chromeApi.tabs.query({ currentWindow: true });
+  const windowId = tabs[0]?.windowId;
+  if (typeof windowId !== 'number') return 0;
+
+  const groups = await chromeApi.tabGroups.query({ windowId });
+  await Promise.all(
+    groups.map((group) =>
+      chromeApi.tabGroups.update(group.id, { collapsed: Boolean(collapsed) }).catch(() => {})
+    )
+  );
+  return groups.length;
+}
+
+export async function focusTab(tabId, chromeApi = globalThis.chrome) {
+  if (!chromeApi?.tabs?.update || typeof tabId !== 'number') return;
+  await chromeApi.tabs.update(tabId, { active: true });
+}
+
+export async function closeTab(tabId, chromeApi = globalThis.chrome) {
+  if (!chromeApi?.tabs?.remove || typeof tabId !== 'number') return;
+  await chromeApi.tabs.remove(tabId);
 }
