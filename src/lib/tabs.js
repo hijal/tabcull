@@ -29,7 +29,10 @@ export function isInternalUrl(rawUrl) {
 
 export function formatDisplayUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
-  return rawUrl.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+  return rawUrl
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .replace(/\/+$/, '');
 }
 
 /**

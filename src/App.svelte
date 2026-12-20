@@ -38,9 +38,9 @@
   let autoClosedCount = $state(0);
 
   let busy = $state(false);
-  let hoveredGroupId = $state(null);
+  let hoveredGroupKey = $state(null);
+  let pinnedGroupKey = $state(null);
   let hoveredTabId = $state(null);
-  let ungroupedCollapsed = $state(false);
   let status = $state({ text: '', tone: 'idle' });
 
   let hasDuplicates = $derived(duplicateCount > 0);
@@ -258,13 +258,13 @@
     }
   }
 
-  async function handleToggleGroup(group) {
-    const nextCollapsed = !group.collapsed;
-    // If the user just clicked to collapse, clear hover preview immediately so feedback feels instant
-    if (nextCollapsed && hoveredGroupId === group.id) {
-      hoveredGroupId = null;
-    }
-    await toggleGroupCollapsed(group.id, nextCollapsed);
+  function handlePinGroup(key) {
+    pinnedGroupKey = pinnedGroupKey === key ? null : key;
+  }
+
+  async function handleToggleChromeCollapse(event, group) {
+    event.stopPropagation();
+    await toggleGroupCollapsed(group.id, !group.collapsed);
     await refreshView();
   }
 
@@ -298,28 +298,27 @@
       </div>
     </div>
 
-    <div class="header-actions">
-      {#if !isSidePanel && isExtension}
-        <button
-          type="button"
-          class="icon-btn"
-          title="Open persistent vertical Side Panel"
-          onclick={handleOpenSidePanel}
-        >
-          Side Panel
-        </button>
-      {/if}
-    </div>
+    {#if !isSidePanel && isExtension}
+      <button
+        type="button"
+        class="sidepanel-btn"
+        title="Open persistent vertical Side Panel"
+        onclick={handleOpenSidePanel}
+      >
+        Side Panel
+      </button>
+    {/if}
   </header>
 
-  <section class="toggles" aria-label="Automatic settings">
+  <section class="controls" aria-label="Controls">
     <button
       type="button"
-      class="toggle-chip"
+      class="chip"
       class:on={autoGroupTabs}
       disabled={busy || !isExtension}
       onclick={handleToggleAutoGroup}
       aria-pressed={autoGroupTabs}
+      title="Automatically group sites with 2+ tabs"
     >
       <span class="dot"></span>
       <span>Auto-group</span>
@@ -327,43 +326,44 @@
 
     <button
       type="button"
-      class="toggle-chip"
+      class="chip"
       class:on={autoCloseDuplicates}
       disabled={busy || !isExtension}
       onclick={handleToggleAutoClose}
       aria-pressed={autoCloseDuplicates}
+      title="Automatically close duplicate tabs"
     >
       <span class="dot"></span>
       <span>Auto-dedup</span>
       {#if autoClosedCount > 0}
-        <span class="chip-count" title="Auto-closed duplicates">{autoClosedCount}</span>
+        <span class="chip-count">{autoClosedCount}</span>
       {/if}
     </button>
-  </section>
 
-  <section class="toolbar">
     <button
       type="button"
-      class="tool-btn primary"
+      class="chip action"
       disabled={busy || !isExtension}
       onclick={handleTidy}
+      title="Group open tabs now"
     >
-      Group Now
+      Group
     </button>
 
     <button
       type="button"
-      class="tool-btn"
+      class="chip action"
       disabled={busy || !isExtension || groups.length === 0}
       onclick={handleToggleCollapseAll}
+      title={allCollapsed ? 'Expand all Chrome groups' : 'Collapse all Chrome groups'}
     >
-      {allCollapsed ? 'Expand All' : 'Collapse All'}
+      {allCollapsed ? 'Expand' : 'Collapse'}
     </button>
 
     {#if hasDuplicates}
       <button
         type="button"
-        class="tool-btn warn"
+        class="chip warn"
         disabled={busy || !isExtension}
         onclick={handleCloseDuplicates}
       >
@@ -374,7 +374,7 @@
 
   {#if !isExtension}
     <p class="status info" role="status">
-      Load the built <code>chrome-v*</code> folder in Chrome to use live tab grouping and Side Panel.
+      Load the built <code>chrome-v*</code> folder in Chrome to use TabCull.
     </p>
   {:else if status.text}
     <p class="status {status.tone}" role="status" aria-live="polite">
@@ -382,47 +382,57 @@
     </p>
   {/if}
 
-  <section class="tab-list" aria-label="Grouped tabs">
+  <section class="group-list" aria-label="Site groups">
     {#if groups.length === 0 && ungroupedTabs.length === 0 && isExtension}
       <p class="empty">No tabs open in this window.</p>
     {/if}
 
     {#each groups as group (group.id)}
+      {@const key = `g-${group.id}`}
       {@const colorHex = getGroupColorHex(group.color)}
-      {@const isExpanded = !group.collapsed || hoveredGroupId === group.id}
-      {@const isHoverPreview = group.collapsed && hoveredGroupId === group.id}
+      {@const isOpen = hoveredGroupKey === key || pinnedGroupKey === key}
 
       <div
-        class="group-card"
-        class:collapsed={group.collapsed}
-        class:hover-preview={isHoverPreview}
+        class="group-box"
+        class:open={isOpen}
         role="region"
         aria-label={group.title}
-        onmouseenter={() => (hoveredGroupId = group.id)}
+        onmouseenter={() => (hoveredGroupKey = key)}
         onmouseleave={() => {
-          if (hoveredGroupId === group.id) hoveredGroupId = null;
+          if (hoveredGroupKey === key) hoveredGroupKey = null;
         }}
       >
-        <button
-          type="button"
-          class="group-header"
-          onclick={() => handleToggleGroup(group)}
-          title={group.collapsed ? 'Click to expand (hover to preview)' : 'Click to collapse group'}
-        >
-          <span class="group-left">
+        <div class="group-row">
+          <button
+            type="button"
+            class="group-trigger"
+            onclick={() => handlePinGroup(key)}
+            title="Hover to view tabs · Click to keep open"
+          >
             <span class="group-dot" style="background: {colorHex}"></span>
-            <span class="group-title">{group.title}</span>
+            <span class="group-name">{group.title}</span>
             <span class="group-count">{group.tabs.length}</span>
-          </span>
-          <span class="chevron" class:open={!group.collapsed} aria-hidden="true">▸</span>
-        </button>
+          </button>
 
-        {#if isExpanded}
-          <ul class="vertical-tabs">
-            {#each group.tabs as tab (tab.id)}
-              {@const showFullUrl = hoveredTabId === tab.id}
+          <button
+            type="button"
+            class="collapse-pill"
+            class:is-collapsed={group.collapsed}
+            onclick={(e) => handleToggleChromeCollapse(e, group)}
+            title={group.collapsed
+              ? 'Collapsed in Chrome tab bar (click to expand)'
+              : 'Expanded in Chrome tab bar (click to collapse)'}
+          >
+            {group.collapsed ? 'Collapsed' : 'Collapse'}
+          </button>
+        </div>
+
+        {#if isOpen}
+          <ol class="numbered-list">
+            {#each group.tabs as tab, idx (tab.id)}
+              {@const isTabHovered = hoveredTabId === tab.id}
               <li
-                class="tab-item"
+                class="numbered-item"
                 class:active={tab.active}
                 onmouseenter={() => (hoveredTabId = tab.id)}
                 onmouseleave={() => {
@@ -431,28 +441,25 @@
               >
                 <button
                   type="button"
-                  class="tab-btn"
-                  title={tab.url}
+                  class="tab-link"
+                  title="{tab.title}\n{tab.url}"
                   onclick={() => handleFocusTab(tab.id)}
                 >
-                  {#if tab.favIconUrl}
-                    <img class="favicon" src={tab.favIconUrl} alt="" />
-                  {:else}
-                    <span class="favicon-fallback" style="background: {colorHex}"></span>
-                  {/if}
-
-                  <span class="tab-text">
-                    <span class="tab-title">{tab.title}</span>
-                    <span class="tab-url" class:full={showFullUrl}>
-                      {showFullUrl ? tab.url : tab.displayUrl}
+                  <span class="num">{idx + 1}.</span>
+                  <span class="tab-content">
+                    <span class="url-line" class:expanded={isTabHovered}>
+                      {isTabHovered ? tab.url : tab.displayUrl || tab.title}
                     </span>
+                    {#if isTabHovered && tab.title}
+                      <span class="title-hint">{tab.title}</span>
+                    {/if}
                   </span>
                 </button>
 
                 <button
                   type="button"
-                  class="close-tab"
-                  aria-label="Close {tab.title}"
+                  class="close-btn"
+                  aria-label="Close {tab.displayUrl || tab.title}"
                   title="Close tab"
                   onclick={(e) => handleCloseTab(e, tab.id)}
                 >
@@ -460,32 +467,44 @@
                 </button>
               </li>
             {/each}
-          </ul>
+          </ol>
         {/if}
       </div>
     {/each}
 
     {#if ungroupedTabs.length > 0}
-      <div class="group-card ungrouped">
-        <button
-          type="button"
-          class="group-header"
-          onclick={() => (ungroupedCollapsed = !ungroupedCollapsed)}
-        >
-          <span class="group-left">
-            <span class="group-dot" style="background: #64748b"></span>
-            <span class="group-title">Single tabs</span>
-            <span class="group-count">{ungroupedTabs.length}</span>
-          </span>
-          <span class="chevron" class:open={!ungroupedCollapsed} aria-hidden="true">▸</span>
-        </button>
+      {@const key = 'ungrouped'}
+      {@const isOpen = hoveredGroupKey === key || pinnedGroupKey === key}
 
-        {#if !ungroupedCollapsed}
-          <ul class="vertical-tabs">
-            {#each ungroupedTabs as tab (tab.id)}
-              {@const showFullUrl = hoveredTabId === tab.id}
+      <div
+        class="group-box muted-box"
+        class:open={isOpen}
+        role="region"
+        aria-label="Single tabs"
+        onmouseenter={() => (hoveredGroupKey = key)}
+        onmouseleave={() => {
+          if (hoveredGroupKey === key) hoveredGroupKey = null;
+        }}
+      >
+        <div class="group-row">
+          <button
+            type="button"
+            class="group-trigger"
+            onclick={() => handlePinGroup(key)}
+            title="Hover to view single tabs · Click to keep open"
+          >
+            <span class="group-dot" style="background: #64748b"></span>
+            <span class="group-name">Other tabs</span>
+            <span class="group-count">{ungroupedTabs.length}</span>
+          </button>
+        </div>
+
+        {#if isOpen}
+          <ol class="numbered-list">
+            {#each ungroupedTabs as tab, idx (tab.id)}
+              {@const isTabHovered = hoveredTabId === tab.id}
               <li
-                class="tab-item"
+                class="numbered-item"
                 class:active={tab.active}
                 onmouseenter={() => (hoveredTabId = tab.id)}
                 onmouseleave={() => {
@@ -494,28 +513,25 @@
               >
                 <button
                   type="button"
-                  class="tab-btn"
-                  title={tab.url}
+                  class="tab-link"
+                  title="{tab.title}\n{tab.url}"
                   onclick={() => handleFocusTab(tab.id)}
                 >
-                  {#if tab.favIconUrl}
-                    <img class="favicon" src={tab.favIconUrl} alt="" />
-                  {:else}
-                    <span class="favicon-fallback"></span>
-                  {/if}
-
-                  <span class="tab-text">
-                    <span class="tab-title">{tab.title}</span>
-                    <span class="tab-url" class:full={showFullUrl}>
-                      {showFullUrl ? tab.url : tab.displayUrl}
+                  <span class="num">{idx + 1}.</span>
+                  <span class="tab-content">
+                    <span class="url-line" class:expanded={isTabHovered}>
+                      {isTabHovered ? tab.url : tab.displayUrl || tab.title}
                     </span>
+                    {#if isTabHovered && tab.title}
+                      <span class="title-hint">{tab.title}</span>
+                    {/if}
                   </span>
                 </button>
 
                 <button
                   type="button"
-                  class="close-tab"
-                  aria-label="Close {tab.title}"
+                  class="close-btn"
+                  aria-label="Close {tab.displayUrl || tab.title}"
                   title="Close tab"
                   onclick={(e) => handleCloseTab(e, tab.id)}
                 >
@@ -523,7 +539,7 @@
                 </button>
               </li>
             {/each}
-          </ul>
+          </ol>
         {/if}
       </div>
     {/if}
@@ -556,12 +572,12 @@
   .brand {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
   }
 
   .logo {
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     border-radius: 7px;
     background: #1a2335;
     border: 1px solid var(--border);
@@ -574,7 +590,7 @@
 
   .bar {
     display: block;
-    height: 3px;
+    height: 2.8px;
     border-radius: 99px;
   }
 
@@ -606,13 +622,7 @@
     color: var(--muted);
   }
 
-  .header-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .icon-btn {
+  .sidepanel-btn {
     padding: 5px 9px;
     border-radius: 7px;
     border: 1px solid var(--border);
@@ -625,110 +635,77 @@
     transition: background 0.14s ease, border-color 0.14s ease;
   }
 
-  .icon-btn:hover {
+  .sidepanel-btn:hover {
     background: var(--surface-hover);
     border-color: var(--accent);
   }
 
-  .toggles {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
     flex-shrink: 0;
   }
 
-  .toggle-chip {
-    display: flex;
+  .chip {
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 9px;
-    border-radius: 8px;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 7px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--muted);
     font: inherit;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.14s ease;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
   }
 
-  .toggle-chip:disabled {
-    opacity: 0.55;
+  .chip:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .chip:disabled {
+    opacity: 0.48;
     cursor: not-allowed;
   }
 
-  .toggle-chip.on {
+  .chip.on {
     color: var(--text);
     border-color: rgba(52, 211, 153, 0.38);
     background: rgba(52, 211, 153, 0.08);
   }
 
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #475569;
-    flex-shrink: 0;
+  .chip.action {
+    color: var(--text);
   }
 
-  .toggle-chip.on .dot {
+  .chip.warn {
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.1);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #475569;
+  }
+
+  .chip.on .dot {
     background: var(--success);
   }
 
   .chip-count {
-    margin-left: auto;
-    font-size: 10.5px;
+    font-size: 10px;
     padding: 0 5px;
     border-radius: 999px;
-    background: rgba(52, 211, 153, 0.16);
+    background: rgba(52, 211, 153, 0.18);
     color: var(--success);
-  }
-
-  .toolbar {
-    display: flex;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .tool-btn {
-    flex: 1;
-    padding: 7px 9px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.14s ease, border-color 0.14s ease;
-  }
-
-  .tool-btn:hover:not(:disabled) {
-    background: var(--surface-hover);
-    border-color: #3a4a66;
-  }
-
-  .tool-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .tool-btn.primary {
-    background: var(--accent-bg);
-    border-color: #226085;
-  }
-
-  .tool-btn.primary:hover:not(:disabled) {
-    background: #173f5a;
-    border-color: var(--accent);
-  }
-
-  .tool-btn.warn {
-    border-color: rgba(245, 158, 11, 0.45);
-    color: #fbbf24;
-    background: rgba(245, 158, 11, 0.1);
   }
 
   .status {
@@ -758,33 +735,33 @@
     color: #cbd5e1;
   }
 
-  .tab-list {
+  .group-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     padding-right: 2px;
   }
 
-  .tab-list::-webkit-scrollbar {
+  .group-list::-webkit-scrollbar {
     width: 5px;
   }
 
-  .tab-list::-webkit-scrollbar-thumb {
+  .group-list::-webkit-scrollbar-thumb {
     background: #2c384f;
     border-radius: 99px;
   }
 
   .empty {
-    margin: 12px 0;
+    margin: 14px 0;
     text-align: center;
     color: var(--muted);
     font-size: 12px;
   }
 
-  .group-card {
+  .group-box {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 9px;
@@ -793,34 +770,35 @@
     transition: border-color 0.14s ease;
   }
 
-  .group-card.hover-preview {
+  .group-box.open {
     border-color: rgba(56, 189, 248, 0.45);
   }
 
-  .group-header {
-    width: 100%;
-    padding: 8px 10px;
+  .group-box.muted-box {
+    opacity: 0.9;
+  }
+
+  .group-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-right: 8px;
+  }
+
+  .group-trigger {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 10px;
     background: transparent;
     border: none;
     color: var(--text);
     font: inherit;
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
     cursor: pointer;
     text-align: left;
-  }
-
-  .group-header:hover {
-    background: var(--surface-hover);
-  }
-
-  .group-left {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
   }
 
   .group-dot {
@@ -830,8 +808,8 @@
     flex-shrink: 0;
   }
 
-  .group-title {
-    font-size: 12.5px;
+  .group-name {
+    font-size: 13px;
     font-weight: 700;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -845,30 +823,45 @@
     background: rgba(148, 163, 184, 0.12);
     padding: 0 6px;
     border-radius: 999px;
-  }
-
-  .chevron {
-    color: var(--muted);
-    font-size: 12px;
-    transition: transform 0.14s ease;
     flex-shrink: 0;
   }
 
-  .chevron.open {
-    transform: rotate(90deg);
+  .collapse-pill {
+    padding: 3px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: rgba(15, 20, 30, 0.5);
+    color: var(--muted);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
 
-  .vertical-tabs {
+  .collapse-pill:hover {
+    color: var(--text);
+    border-color: #3a4a66;
+  }
+
+  .collapse-pill.is-collapsed {
+    color: var(--accent);
+    border-color: rgba(56, 189, 248, 0.4);
+    background: rgba(56, 189, 248, 0.1);
+  }
+
+  .numbered-list {
     list-style: none;
     margin: 0;
-    padding: 4px;
+    padding: 4px 6px 6px;
     border-top: 1px solid rgba(39, 50, 71, 0.8);
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
 
-  .tab-item {
+  .numbered-item {
     display: flex;
     align-items: flex-start;
     gap: 4px;
@@ -876,19 +869,19 @@
     transition: background 0.12s ease;
   }
 
-  .tab-item:hover {
+  .numbered-item:hover {
     background: var(--surface-hover);
   }
 
-  .tab-item.active {
+  .numbered-item.active {
     background: var(--surface-active);
     box-shadow: inset 2px 0 0 var(--accent);
   }
 
-  .tab-btn {
+  .tab-link {
     flex: 1;
     min-width: 0;
-    padding: 6px 7px;
+    padding: 5px 6px;
     background: transparent;
     border: none;
     color: var(--text);
@@ -896,46 +889,42 @@
     text-align: left;
     display: flex;
     align-items: flex-start;
-    gap: 8px;
+    gap: 6px;
     cursor: pointer;
   }
 
-  .favicon {
-    width: 14px;
-    height: 14px;
-    border-radius: 3px;
-    margin-top: 2px;
+  .num {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    min-width: 18px;
     flex-shrink: 0;
-    object-fit: contain;
+    font-variant-numeric: tabular-nums;
   }
 
-  .favicon-fallback {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #64748b;
-    margin: 5px 3px 0;
-    flex-shrink: 0;
-  }
-
-  .tab-text {
+  .tab-content {
     display: flex;
     flex-direction: column;
     min-width: 0;
     flex: 1;
-    gap: 1px;
+    gap: 2px;
   }
 
-  .tab-title {
+  .url-line {
     font-size: 12px;
-    font-weight: 500;
     color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .tab-url {
+  .url-line.expanded {
+    white-space: normal;
+    word-break: break-all;
+    color: var(--accent);
+  }
+
+  .title-hint {
     font-size: 10.5px;
     color: var(--muted);
     overflow: hidden;
@@ -943,34 +932,28 @@
     white-space: nowrap;
   }
 
-  .tab-url.full {
-    white-space: normal;
-    word-break: break-all;
-    color: var(--accent);
-  }
-
-  .close-tab {
+  .close-btn {
     opacity: 0;
-    width: 22px;
-    height: 22px;
-    margin: 4px 4px 0 0;
+    width: 20px;
+    height: 20px;
+    margin: 3px 3px 0 0;
     border: none;
     border-radius: 5px;
     background: transparent;
     color: var(--muted);
-    font-size: 15px;
+    font-size: 14px;
     line-height: 1;
     cursor: pointer;
     flex-shrink: 0;
     transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
   }
 
-  .tab-item:hover .close-tab,
-  .close-tab:focus-visible {
+  .numbered-item:hover .close-btn,
+  .close-btn:focus-visible {
     opacity: 1;
   }
 
-  .close-tab:hover {
+  .close-btn:hover {
     background: rgba(248, 113, 113, 0.18);
     color: var(--error);
   }
