@@ -18,7 +18,8 @@
     setAutoCloseEnabled,
     setAutoGroupEnabled,
     deduplicateAllWindows,
-    autoGroupAllWindows
+    autoGroupAllWindows,
+    syncWindowGroupTitles
   } from './lib/autoDedup.js';
 
   const isSidePanel =
@@ -129,20 +130,6 @@
     };
   });
 
-  async function handleOpenSidePanel() {
-    const sidePanel = globalThis.chrome?.sidePanel;
-    if (!sidePanel?.open || typeof windowId !== 'number') return;
-    try {
-      await sidePanel.open({ windowId });
-      window.close();
-    } catch (err) {
-      status = {
-        text: err?.message || 'Could not open Side Panel.',
-        tone: 'error'
-      };
-    }
-  }
-
   async function handleToggleAutoGroup() {
     if (busy || !isExtension) return;
     const nextValue = !autoGroupTabs;
@@ -152,6 +139,7 @@
       autoGroupTabs = nextValue;
       if (nextValue) {
         await autoGroupAllWindows();
+        await syncWindowGroupTitles(windowId);
         await refreshView();
         status = { text: 'Auto-group ON.', tone: 'success' };
       } else {
@@ -202,6 +190,7 @@
     busy = true;
     try {
       const result = await tidyAndGroupTabs();
+      await syncWindowGroupTitles(windowId);
       await refreshView();
 
       if (result.groupedTabCount === 0) {
@@ -297,17 +286,6 @@
         </p>
       </div>
     </div>
-
-    {#if !isSidePanel && isExtension}
-      <button
-        type="button"
-        class="sidepanel-btn"
-        title="Open persistent vertical Side Panel"
-        onclick={handleOpenSidePanel}
-      >
-        Side Panel
-      </button>
-    {/if}
   </header>
 
   <section class="controls" aria-label="Controls">
@@ -620,24 +598,6 @@
     margin: 0;
     font-size: 11px;
     color: var(--muted);
-  }
-
-  .sidepanel-btn {
-    padding: 5px 9px;
-    border-radius: 7px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.14s ease, border-color 0.14s ease;
-  }
-
-  .sidepanel-btn:hover {
-    background: var(--surface-hover);
-    border-color: var(--accent);
   }
 
   .controls {

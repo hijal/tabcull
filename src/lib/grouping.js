@@ -128,6 +128,17 @@ export function getDomainColor(domain) {
   return CHROME_GROUP_COLORS[index];
 }
 
+// Tab count suffix shown in Chrome's own tab strip, e.g. "Github · 4".
+const GROUP_COUNT_SUFFIX = /\s+·\s+\d+$/;
+
+export function stripGroupCount(title) {
+  return String(title || '').replace(GROUP_COUNT_SUFFIX, '').trim();
+}
+
+export function formatGroupTitle(name, count) {
+  return count > 0 ? `${name} · ${count}` : name;
+}
+
 export function getGroupColorHex(color) {
   return CHROME_COLOR_HEX[color] || CHROME_COLOR_HEX.grey;
 }

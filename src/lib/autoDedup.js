@@ -2,7 +2,8 @@ import {
   getTabUrl,
   normalizeUrlForDedup,
   findDuplicateTabs,
-  tidyAndGroupTabs
+  tidyAndGroupTabs,
+  syncGroupTitles
 } from './tabs.js';
 
 export const AUTO_DEDUP_STORAGE_KEY = 'autoCloseDuplicates';
@@ -251,6 +252,15 @@ export async function autoGroupWindow(windowId, chromeApi = globalThis.chrome) {
 
     return tidyAndGroupTabs(chromeApi, { windowId });
   });
+}
+
+/**
+ * Refresh the "Site · N" tab counts of a window's groups, queued behind any
+ * dedup/grouping work already running for that window.
+ */
+export function syncWindowGroupTitles(windowId, chromeApi = globalThis.chrome) {
+  if (typeof windowId !== 'number') return Promise.resolve(0);
+  return enqueueForWindow(windowId, () => syncGroupTitles(windowId, chromeApi));
 }
 
 /**

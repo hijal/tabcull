@@ -1,4 +1,4 @@
-import { getTabGroupInfo } from './grouping.js';
+import { getTabGroupInfo, stripGroupCount, formatGroupTitle } from './grouping.js';
 
 const INTERNAL_PROTOCOLS = new Set([
   'chrome:',
@@ -201,7 +201,7 @@ export async function getWindowTabView(chromeApi = globalThis.chrome) {
       const groupTabs = tabsByGroup.get(group.id) || [];
       return {
         id: group.id,
-        title: (group.title || '').trim() || 'Untitled',
+        title: stripGroupCount(group.title) || 'Untitled',
         color: group.color || 'grey',
         collapsed: Boolean(group.collapsed),
         firstIndex: groupTabs[0]?.index ?? Number.MAX_SAFE_INTEGER,
@@ -313,7 +313,7 @@ export async function tidyAndGroupTabs(
 
   const existingByTitle = new Map();
   for (const group of existingGroups) {
-    const key = (group.title || '').trim().toLowerCase();
+    const key = stripGroupCount(group.title).toLowerCase();
     if (key && !existingByTitle.has(key)) {
       existingByTitle.set(key, group);
     }
@@ -382,6 +382,41 @@ export async function tidyAndGroupTabs(
     singletonCount,
     skippedCount
   };
+}
+
+/**
+ * Keep the tab count in TabCull site group titles up to date in Chrome's tab
+ * strip (e.g. "Github · 4"). Only touches groups whose name matches the site of
+ * one of their tabs, so groups the user named by hand are left alone.
+ */
+export async function syncGroupTitles(windowId, chromeApi = globalThis.chrome) {
+  if (!isExtensionContext(chromeApi) || typeof windowId !== 'number') return 0;
+
+  const [tabs, groups] = await Promise.all([
+    chromeApi.tabs.query({ windowId }),
+    chromeApi.tabGroups.query({ windowId })
+  ]);
+
+  let updatedCount = 0;
+  for (const group of groups) {
+    const name = stripGroupCount(group.title);
+    if (!name) continue;
+
+    const members = tabs.filter((tab) => tab.groupId === group.id);
+    if (members.length === 0) continue;
+    if (!members.some((tab) => getTabGroupInfo(tab)?.title === name)) continue;
+
+    const title = formatGroupTitle(name, members.length);
+    if (title === group.title) continue;
+
+    try {
+      await chromeApi.tabGroups.update(group.id, { title });
+      updatedCount += 1;
+    } catch {
+      // Group was removed while syncing.
+    }
+  }
+  return updatedCount;
 }
 
 /**

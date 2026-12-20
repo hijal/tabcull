@@ -3,8 +3,14 @@ import {
   ensureDefaultAutoDedupSettings,
   processTabEvent,
   deduplicateAllWindows,
-  autoGroupAllWindows
+  autoGroupAllWindows,
+  syncWindowGroupTitles
 } from './lib/autoDedup.js';
+
+// Clicking the toolbar icon opens the Side Panel (TabCull's vertical tab list).
+chrome.sidePanel
+  ?.setPanelBehavior?.({ openPanelOnActionClick: true })
+  ?.catch?.(() => {});
 
 async function inspectTabById(tabId) {
   try {
@@ -20,6 +26,9 @@ async function inspectTabById(tabId) {
 async function sweepAllWindows() {
   await deduplicateAllWindows();
   await autoGroupAllWindows();
+  const tabs = await chrome.tabs.query({});
+  const windowIds = new Set(tabs.map((tab) => tab.windowId));
+  await Promise.all([...windowIds].map((id) => syncWindowGroupTitles(id)));
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -43,6 +52,20 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (changeInfo.url || changeInfo.status === 'complete') {
     void processTabEvent(tab);
   }
+  // A tab joined or left a group: update the "Site · N" counts.
+  if ('groupId' in changeInfo) {
+    void syncWindowGroupTitles(tab.windowId);
+  }
+});
+
+chrome.tabs.onRemoved.addListener((_tabId, removeInfo) => {
+  if (!removeInfo.isWindowClosing) {
+    void syncWindowGroupTitles(removeInfo.windowId);
+  }
+});
+
+chrome.tabs.onDetached.addListener((_tabId, detachInfo) => {
+  void syncWindowGroupTitles(detachInfo.oldWindowId);
 });
 
 chrome.tabs.onAttached.addListener((tabId) => {

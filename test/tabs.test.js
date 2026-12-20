@@ -375,3 +375,66 @@ test('tidyAndGroupTabs reports movedTabCount 0 when tabs are already organized',
   assert.equal(result.movedTabCount, 0);
   assert.equal(result.reusedGroupCount, 1);
 });
+
+test('stripGroupCount and formatGroupTitle round-trip "Site · N" titles', async () => {
+  const { stripGroupCount, formatGroupTitle } = await import('../src/lib/grouping.js');
+  assert.equal(formatGroupTitle('Github', 4), 'Github · 4');
+  assert.equal(stripGroupCount('Github · 4'), 'Github');
+  assert.equal(stripGroupCount('Github'), 'Github');
+  assert.equal(stripGroupCount('My App · 12'), 'My App');
+  assert.equal(stripGroupCount(''), '');
+});
+
+test('syncGroupTitles adds tab counts to site groups and leaves custom groups alone', async () => {
+  const { syncGroupTitles } = await import('../src/lib/tabs.js');
+  const updates = [];
+  const mockChrome = {
+    tabs: {
+      query: async () => [
+        { id: 1, windowId: 1, groupId: 10, url: 'https://github.com/hijal' },
+        { id: 2, windowId: 1, groupId: 10, url: 'https://github.com/test' },
+        { id: 3, windowId: 1, groupId: 10, url: 'https://github.com/test1' },
+        { id: 4, windowId: 1, groupId: 20, url: 'https://facebook.com/hijal' },
+        { id: 5, windowId: 1, groupId: 20, url: 'https://facebook.com/settings' },
+        { id: 6, windowId: 1, groupId: 30, url: 'https://example.com/' },
+        { id: 7, windowId: 1, groupId: 30, url: 'https://news.ycombinator.com/' }
+      ]
+    },
+    tabGroups: {
+      query: async () => [
+        { id: 10, title: 'Github' },
+        { id: 20, title: 'Facebook · 2' },
+        { id: 30, title: 'Work' }
+      ],
+      update: async (id, props) => updates.push({ id, ...props })
+    }
+  };
+
+  const updated = await syncGroupTitles(1, mockChrome);
+  assert.equal(updated, 1);
+  assert.deepEqual(updates, [{ id: 10, title: 'Github · 3' }]);
+});
+
+test('tidyAndGroupTabs reuses a group whose title already has a tab count', async () => {
+  const grouped = [];
+  const mockChrome = {
+    tabs: {
+      query: async () => [
+        { id: 1, index: 0, windowId: 1, groupId: 99, url: 'https://github.com/hijal' },
+        { id: 2, index: 1, windowId: 1, groupId: -1, url: 'https://github.com/test' }
+      ],
+      group: async (opts) => {
+        grouped.push(opts);
+        return opts.groupId ?? 500;
+      }
+    },
+    tabGroups: {
+      query: async () => [{ id: 99, title: 'Github · 1', color: 'green' }],
+      update: async () => {}
+    }
+  };
+
+  const result = await tidyAndGroupTabs(mockChrome);
+  assert.deepEqual(grouped, [{ groupId: 99, tabIds: [2] }]);
+  assert.equal(result.createdGroupCount, 0);
+});
